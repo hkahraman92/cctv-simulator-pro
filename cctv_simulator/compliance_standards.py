@@ -59,6 +59,9 @@ CLAUSES: Dict[str, Tuple[str, str]] = {
     "codec":        ("EN 62676-2 §5.4", "Video sıkıştırma / iletim"),
     "audio":        ("EN 62676-4 §6.8", "Ses ve alarm G/Ç"),
     "sensor_size":  ("EN 62676-4 §6.2", "Sensör formatı"),
+    "thermal_band": ("EN 62676-4 §6.2 / Johnson (NATO STANAG 4347)", "Termal spektral bant (LWIR 8-14 µm)"),
+    "thermal_resolution": ("EN 62676-4 §6.2 / Johnson (NATO STANAG 4347)", "Termal dedektör çözünürlüğü"),
+    "fov":          ("EN 62676-4 §6.3", "Yatay görüş alanı (panoramik / 360°)"),
 }
 
 # Vague adjectives that carry no number -> the spec needs a clarification.

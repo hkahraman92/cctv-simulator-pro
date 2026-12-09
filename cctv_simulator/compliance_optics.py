@@ -15,6 +15,7 @@ from .calculations import calculate_for_camera, ground_distance_for_ppm
 from .compliance_standards import DORI_PPM, clause_for, dori_ppm_for_task
 from .config import RESOLUTIONS, SENSOR_DIMS_MM
 from .models import DEFAULT_LEVELS, CameraConfig
+from .viewshed_3d import ZONE_DETECT, ZONE_OBSERVE, ZONE_RECOG, zone_ppm
 
 # A standard review geometry when the spec gives none. Modest pole so slant
 # range ~ ground range; the pixel density is dominated by focal/sensor/res.
@@ -23,13 +24,19 @@ _STD_TARGET_M = 1.6
 
 # "kontrol" / bare "tanı" dropped — they matched "erişim kontrolü", "tanımlı" and
 # fired spurious DORI requirements (see compliance_standards._TASK_TR).
-_TASK_WORDS = r"(teşhis|kimlik\s*(?:tespit\w*|belirle\w*)|tanıma|gözlem|hareket\s*takib\w*|algıla(?:ma)?|tespit|izleme|gözetleme|plaka|anpr|lpr|yüz\s*tanıma|yüz\s*teşhis|yüz\s*tespit)"
+# English task words (EN column of bilingual tenders) -> DORI task key.
+_EN_TASKS = (
+    ("identif", "identify"), ("recogni", "recognize"), ("observ", "observe"), ("detect", "detect"),
+)
+_CLASSIFY_WORDS = r"s[ıi]n[ıi]fland[ıi]r\w*|classif\w*"
+_TASK_WORDS = r"(teşhis|kimlik\s*(?:tespit\w*|belirle\w*)|tanıma|gözlem|hareket\s*takib\w*|algıla(?:ma)?|tespit|izleme|gözetleme|plaka|anpr|lpr|yüz\s*tanıma|yüz\s*teşhis|yüz\s*tespit|identif\w*|recogni\w*|observ\w*|detect\w*)"
+_TASK_WORDS_THERMAL = _TASK_WORDS[:-1] + r"|" + _CLASSIFY_WORDS + ")"
 # Turkish-locale number: either "1.500" / "1.500,5" (dot-grouped thousands,
 # optional comma decimal) or a plain "30" / "30,5" / "30.5". Longest-first
 # so "1.500" isn't swallowed as bare "1" followed by ".500".
 _NUM = r"\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?"
 # distance: "30 m", "30m", "30 metre", "30 metrede", "30 metrelik" — but not "30 mm"
-_DIST = rf"({_NUM})\s*(?:metre\w{{0,5}}|m)(?![a-zğüşıöçA-ZĞÜŞİÖÇ])"
+_DIST = rf"({_NUM})\s*(?:metre\w{{0,5}}|meters?|m)(?![a-zğüşıöçA-ZĞÜŞİÖÇ])"
 _PPM = rf"({_NUM})\s*(?:ppm|px/m|piksel\s*/\s*metre|piksel/m)"
 
 _THOUSANDS_ONLY = re.compile(r"^\d{1,3}(?:\.\d{3})+$")
@@ -45,25 +52,68 @@ def _num(s: str) -> float:
     return float(s)
 
 
+_THERMAL_ZONE = {"detect": ZONE_DETECT, "observe": ZONE_OBSERVE, "recognize": ZONE_OBSERVE,
+                 "classify": ZONE_OBSERVE, "identify": ZONE_RECOG}
+_THERMAL_TR = {"detect": "algılama", "observe": "gözlem", "recognize": "tanıma",
+               "classify": "sınıflandırma", "identify": "teşhis"}
+THERMAL_MAPPING_NOTE = ("Termalde Johnson ölçütü: algılama 1,3 / sınıflandırma = tanıma 6,67 / "
+                        "teşhis 13,33 px/m (insan hedef).")
+
+
+def _task_key(word: str, thermal: bool) -> Optional[Tuple[str, float]]:
+    """(task key, px/m) of a task word, or None. Thermal: Johnson thresholds from
+    ``viewshed_3d.zone_ppm`` (classification = Johnson recognition), plates are not a
+    thermal task."""
+    low = word.casefold()
+    key: Optional[str] = None
+    ppm: Optional[float] = None
+    if re.match(_CLASSIFY_WORDS, low):
+        if not thermal:
+            return None                         # "sınıflandırma" in a visible spec is AI analytics
+        key = "classify"
+    else:
+        hit = dori_ppm_for_task(word)
+        if hit:
+            key, ppm = hit
+        else:
+            for stem, en_key in _EN_TASKS:
+                if low.startswith(stem):
+                    key, ppm = en_key, DORI_PPM[en_key]
+                    break
+    if key is None:
+        return None
+    if thermal:
+        zone = _THERMAL_ZONE.get(key)
+        if zone is None:
+            return None                         # plate / face / monitoring: no thermal equivalent
+        return key, zone_ppm(zone, thermal=True)
+    return (key, ppm) if ppm is not None else None
+
+
 def extract_dori_requirements(spec_text: str, profile_id: str = "P1",
-                              profile_name: str = "Genel kamera isterleri") -> List[Dict[str, Any]]:
+                              profile_name: str = "Genel kamera isterleri",
+                              thermal: bool = False) -> List[Dict[str, Any]]:
     reqs: List[Dict[str, Any]] = []
     seen: set = set()
     rid = 1
 
     def add(task_key: str, ppm: float, dist: float, quote: str):
         nonlocal rid
-        key = (task_key, round(ppm, 1), round(dist, 1))
+        key = (task_key, round(ppm, 2), round(dist, 1))
         if key in seen or dist <= 0 or dist > 5000 or ppm <= 0:
             return
         seen.add(key)
         clause, clause_desc = clause_for("dori")
-        reqs.append({
+        if thermal and task_key in _THERMAL_TR:
+            text = f"{dist:g} m mesafede insan {_THERMAL_TR[task_key]} (Johnson, ≥ {ppm:g} px/m)"
+        else:
+            text = f"{dist:g} m mesafede {task_key} (≥ {ppm:g} px/m)"
+        req = {
             "id": f"{profile_id}-D{rid}",
             "profile_id": profile_id,
             "profile_name": profile_name,
             "category": "dori",
-            "requirement": f"{dist:g} m mesafede {task_key} (≥ {ppm:g} px/m)",
+            "requirement": text,
             "task": task_key,
             "required_ppm": ppm,
             "distance_m": dist,
@@ -72,20 +122,27 @@ def extract_dori_requirements(spec_text: str, profile_id: str = "P1",
             "spec_quote": quote.strip().replace("\n", " ")[:180],
             "standard_clause": clause,
             "standard_desc": clause_desc,
-        })
+        }
+        if thermal:
+            req["thermal"] = True
+            req["standard_desc"] = THERMAL_MAPPING_NOTE
+        reqs.append(req)
         rid += 1
 
+    words = _TASK_WORDS_THERMAL if thermal else _TASK_WORDS
     # "<task> ... <dist> m"  and  "<dist> m ... <task>". Turkish tender sentences
     # routinely put 60-80 chars between the task and the range ("...araçların
     # plakalarını en az 25 metre mesafeden okuyabilecek..."), so the window is
     # wide but still clause-bounded (no '.' or newline).
-    for m in re.finditer(_TASK_WORDS + r"[^.\n]{0,90}?" + _DIST, spec_text, re.IGNORECASE):
-        hit = dori_ppm_for_task(m.group(1))
+    used_dist: set = set()          # a distance already bound to its task is not re-read backwards
+    for m in re.finditer(words + r"[^.;\n]{0,90}?" + _DIST, spec_text, re.IGNORECASE):
+        hit = _task_key(m.group(1), thermal)
         if hit:
+            used_dist.add(m.start(2))
             add(hit[0], hit[1], _num(m.group(2)), m.group(0))
-    for m in re.finditer(_DIST + r"[^.\n]{0,90}?" + _TASK_WORDS, spec_text, re.IGNORECASE):
-        hit = dori_ppm_for_task(m.group(2))
-        if hit:
+    for m in re.finditer(_DIST + r"[^.;\n]{0,90}?" + words, spec_text, re.IGNORECASE):
+        hit = _task_key(m.group(2), thermal)
+        if hit and m.start(1) not in used_dist:
             add(hit[0], hit[1], _num(m.group(1)), m.group(0))
 
     # explicit "<ppm> PPM ... <dist> m" (either order)
@@ -157,6 +214,8 @@ def evaluate_dori_requirement(model_name: str, model: Dict[str, Any],
 
     geo = f"{cam.focal_min_mm:g}-{cam.focal_max_mm:g} mm lens, {cam.pole_height_m:g} m direk"
     px = f"{need_ppm:g} px/m"
+    if req.get("thermal"):
+        geo = f"[{THERMAL_MAPPING_NOTE}] {geo}"
     if reach_tele >= need_dist:
         margin = reach_tele / need_dist
         if reach_wide >= need_dist:

@@ -22,10 +22,18 @@ def _text(params: Dict[str, Any]) -> str:
 
 
 def spec_read_file(params: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
-    """Text of a specification file (.pdf via pypdf, .txt / .md as UTF-8)."""
+    """Text of a specification file (.pdf via pypdf, .xlsx via openpyxl with one
+    ``## sheet`` heading per sheet + ``sheets``, .txt / .md as UTF-8)."""
     path = Path(_require(params, "path", str))
     if not path.is_file():
         raise RpcError(APP_ERROR, f"Dosya bulunamadı: {path}")
+    if path.suffix.lower() in (".xlsx", ".xlsm"):
+        from ..spec_xlsx import read_workbook
+        try:
+            text, sheets = read_workbook(path)
+        except Exception as exc:
+            raise RpcError(APP_ERROR, f"Excel dosyası okunamadı: {exc}") from None
+        return {"path": str(path), "text": text, "pdf": False, "chars": len(text), "sheets": sheets}
     if path.suffix.lower() == ".pdf":
         from ..spec_pdf import extract_text
         text = extract_text(path)
@@ -53,7 +61,8 @@ def spec_analyze(params: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     """Compliance matrix. ``engine``: rule (offline) | ollama | gemini. An LLM path
     that fails falls back to the rule engine and says why (``fallback_reason``)."""
     from .. import training_log
-    from ..compliance import analyze_with_ollama, call_gemini, gemini_request, rule_based_compliance
+    from ..compliance import (analyze_with_ollama, call_gemini, gemini_requests, merge_llm_results,
+                              rule_based_compliance)
     from ..database import load_camera_library
 
     text = _text(params)
@@ -78,11 +87,15 @@ def spec_analyze(params: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
                     pdf = Path(str(params["pdf_path"])).read_bytes()
                 except OSError:
                     pdf = None
-            req = gemini_request(text, library, key, str(params.get("model") or "gemini-2.0-flash"), pdf)
-            ctx.progress(0, 1, "Gemini'ye gönderildi")
+            reqs = gemini_requests(text, library, key, str(params.get("model") or "gemini-2.0-flash"), pdf)
+            parts = []
             try:
-                result = call_gemini(req, on_status=lambda m: ctx.progress(0, 1, m),
-                                     is_cancelled=lambda: ctx.token.cancelled)
+                for i, (profile, req) in enumerate(reqs):
+                    label = f" ({profile['name']})" if profile else ""
+                    ctx.progress(i, len(reqs), f"Gemini'ye gönderildi{label}")
+                    parts.append((profile, call_gemini(req, on_status=lambda m: ctx.progress(i, len(reqs), m),
+                                                       is_cancelled=lambda: ctx.token.cancelled)))
+                result = merge_llm_results(parts) if reqs and reqs[0][0] is not None else parts[0][1]
             except Cancelled:
                 raise
             except Exception as exc:

@@ -194,5 +194,6 @@
   "Hedef seviye": "Target level",
   "Planın hedefi": "Plan target",
   "Föyü Oluştur": "Create Sheet",
-  "KML için arazinin coğrafi konumu gerekir (çevrimiçi indirilen, kayıtlı ya da georeferanslı GeoTIFF).": "KML needs the terrain's geographic location (an online-downloaded or saved region, or a georeferenced GeoTIFF)."
+  "KML için arazinin coğrafi konumu gerekir (çevrimiçi indirilen, kayıtlı ya da georeferanslı GeoTIFF).": "KML needs the terrain's geographic location (an online-downloaded or saved region, or a georeferenced GeoTIFF).",
+  "Kamera profili": "Camera profile"
 }

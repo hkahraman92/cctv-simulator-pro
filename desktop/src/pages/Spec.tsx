@@ -7,7 +7,7 @@ import { useProject } from "../core/project";
 import { useJob } from "../core/useJob";
 import { uniqueQuestions } from "../core/clarify";
 import { publishSpecResult } from "../core/activeTerrain";
-import type { Analysis, ComplianceResult, MatrixRow, Status } from "../core/specApi";
+import type { Analysis, ComplianceResult, MatrixRow, SpecProfile, Status } from "../core/specApi";
 import JobBar from "../components/JobBar";
 import { Button, Panel, fmt } from "../components/ui";
 import { confirmDialog, promptDialog } from "../components/dialogs";
@@ -25,6 +25,37 @@ const MARK: Record<Status, string> = { Uyumlu: "●", Kısmi: "▲", Uyumsuz: "�
 const sourceLabel = (k: Analysis["source"]): string => ({
   rule: t("Kurallı + optik motor"), ollama: t("Yerel model (Ollama)"), gemini: "Gemini", template: t("İster şablonu"),
 })[k];
+
+/** Display name of a profile's camera type id (the core returns ids, not words). */
+export function profileTypeLabel(type: string | null | undefined): string {
+  switch (type) {
+    case "thermal": return t("Termal");
+    case "ptz": case "moving": return "PTZ";
+    case "fisheye": return "Fisheye";
+    case "dome": return "Dome";
+    case "bullet": return "Bullet";
+    case "fixed": return t("Sabit");
+    default: return "";
+  }
+}
+
+/** Chip label: name · quantity · type (parts the core did not report are left out). */
+export function profileChipLabel(p: SpecProfile): string {
+  return [p.name, p.quantity ? t("{n} adet", { n: p.quantity }) : "", profileTypeLabel(p.expected_type)].filter(Boolean).join(" · ");
+}
+
+/** Matrix, requirements and scores of one profile; "" keeps the whole result. */
+export function filterByProfile(result: ComplianceResult, profileId: string): ComplianceResult {
+  if (!profileId) return result;
+  const name = result.profiles.find((p) => p.id === profileId)?.name;
+  const mine = (x: { profile_id?: string; profile_name?: string }) => (x.profile_id ? x.profile_id === profileId : x.profile_name === name);
+  return {
+    ...result,
+    requirements: result.requirements.filter(mine),
+    matrix: result.matrix.filter(mine),
+    camera_scores: result.camera_scores.filter(mine),
+  };
+}
 
 function csvCell(v: unknown): string {
   const s = v == null ? "" : String(v);
@@ -72,6 +103,7 @@ export default function Spec() {
   const [tplName, setTplName] = useState("");
   const [note, setNote] = useState("");
   const [statement, setStatement] = useState("");
+  const [profileId, setProfileId] = useState("");   // "" = all profiles
 
   useEffect(() => {
     if (state !== "ready") return;
@@ -81,22 +113,26 @@ export default function Spec() {
 
   const result = analysis?.result;
   useEffect(() => { publishSpecResult(result ?? null); }, [result]);   // offer package (Raporlar)
-  const cameras = useMemo(() => [...new Set((result?.matrix ?? []).map((r) => r.camera_model))], [result]);
-  const best = result?.camera_scores[0]?.camera_model ?? "";
-  const shownCamera = camera || best;
-  const rows = (result?.matrix ?? []).filter((r) => !shownCamera || r.camera_model === shownCamera);
+  const view = useMemo(() => (result ? filterByProfile(result, profileId) : undefined), [result, profileId]);
+  const cameras = useMemo(() => [...new Set((view?.matrix ?? []).map((r) => r.camera_model))], [view]);
+  const best = view?.camera_scores[0]?.camera_model ?? "";
+  const shownCamera = cameras.includes(camera) ? camera : best || cameras[0] || "";
+  const rows = (view?.matrix ?? []).filter((r) => !shownCamera || r.camera_model === shownCamera);
+  const profiles = result?.profiles ?? [];
+  const shownProfile = profiles.find((p) => p.id === profileId);
 
   const adopt = (a: Analysis | undefined, src: string) => {
     if (!a) return;
     setAnalysis(a);
     setAnalysedText(src);
+    setProfileId("");
     setCamera("");
     setStatement("");
     setNote(a.fallback_reason ? t("{reason} Kurallı + fizik analizine dönüldü.", { reason: a.fallback_reason }) : "");
   };
 
   const openFile = async () => {
-    const p = await open({ title: t("Şartname dosyası"), filters: [{ name: t("Şartname"), extensions: ["pdf", "txt", "md"] }] });
+    const p = await open({ title: t("Şartname dosyası"), filters: [{ name: t("Şartname"), extensions: ["pdf", "xlsx", "txt", "md"] }] });
     if (typeof p !== "string") return;
     try {
       const f = await spec.readFile(p);
@@ -222,12 +258,23 @@ export default function Spec() {
           <section className="overflow-hidden rounded-md bg-bg-4">
             <div className="flex flex-wrap items-center gap-2 p-3">
               <h2 className="text-[13px] font-semibold">{t("Uyum matrisi")}</h2>
-              <span className="font-mono text-[11px] text-text-3">{sourceLabel(analysis!.source)} · {tn(result.requirements.length, "{n} ister")}</span>
+              <span className="font-mono text-[11px] text-text-3">{sourceLabel(analysis!.source)} · {tn(view!.requirements.length, "{n} ister")}</span>
               <div className="flex-1" />
               <select className="h-8 max-w-[360px] rounded border border-line bg-bg-0 px-2 text-[12px]" value={shownCamera} onChange={(e) => setCamera(e.target.value)} aria-label={t("Kamera")}>
                 {cameras.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             </div>
+            {profiles.length > 1 && (
+              <div role="tablist" aria-label={t("Kamera profili")} className="flex flex-wrap gap-1 px-3 pb-2">
+                {[{ id: "", label: t("Tümü") }, ...profiles.map((p) => ({ id: p.id, label: profileChipLabel(p) }))].map((c) => (
+                  <button key={c.id || "all"} type="button" role="tab" aria-selected={profileId === c.id}
+                    onClick={() => { setProfileId(c.id); setCamera(""); }}
+                    className={`h-7 max-w-[300px] truncate rounded px-2 text-[11px] font-semibold ${profileId === c.id ? "bg-bg-6 text-primary" : "bg-bg-5 text-text-2"}`}
+                    title={c.label}>{c.label}</button>
+                ))}
+              </div>
+            )}
+            {shownProfile?.note && <div className="mx-3 mb-2 rounded bg-warn-bg px-3 py-1.5 text-[12px] text-warn">▲ {shownProfile.note}</div>}
             <div className="max-h-[560px] overflow-auto">
               <table className="w-full border-collapse text-[12px]">
                 <thead><tr>{[t("Madde"), t("İster"), t("Durum"), t("Kanıt")].map((h) => <th key={h} className="label sticky top-0 bg-bg-5 px-2 py-2 text-left">{h}</th>)}</tr></thead>
@@ -265,8 +312,8 @@ export default function Spec() {
       {result && (
         <div className="flex w-[320px] shrink-0 flex-col gap-3">
           <Panel title={t("Kamera puanları")}>
-            {result.camera_scores.slice(0, 8).map((s) => (
-              <button key={s.profile_name + s.camera_model} type="button" onClick={() => setCamera(s.camera_model)}
+            {view!.camera_scores.slice(0, 8).map((s) => (
+              <button key={(s.profile_id ?? s.profile_name) + s.camera_model} type="button" onClick={() => setCamera(s.camera_model)}
                 className={`mb-1 flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] ${s.camera_model === shownCamera ? "bg-bg-6" : "hover:bg-bg-5"}`}>
                 <span className={`font-mono text-[12px] font-bold ${s.score >= 82 ? "text-primary" : s.score >= 50 ? "text-warn" : "text-danger"}`}>{s.score}</span>
                 <span className="min-w-0 flex-1 truncate" title={s.camera_model}>{s.camera_model}</span>

@@ -20,6 +20,7 @@ export interface Requirement {
 }
 
 export interface MatrixRow {
+  profile_id?: string;
   profile_name: string;
   requirement_id: string;
   requirement: string;
@@ -35,11 +36,26 @@ export interface MatrixRow {
   [k: string]: unknown;
 }
 
+/** One camera profile of the specification (a tender sheet / ITEM / section). */
+export interface SpecProfile {
+  id: string;
+  name: string;
+  description: string;
+  /** "thermal" | "ptz" | "fisheye" | "dome" | "bullet" | "fixed" | "moving" | null */
+  expected_type?: string | null;
+  quantity?: number | null;
+  requirement_count?: number;
+  candidate_count?: number;
+  best_model?: string;
+  best_score?: number | null;
+  note?: string;
+}
+
 export interface ComplianceResult {
-  profiles: { id: string; name: string; description: string }[];
+  profiles: SpecProfile[];
   requirements: Requirement[];
   matrix: MatrixRow[];
-  camera_scores: { profile_name: string; camera_model: string; score: number; verdict: string; notes: string }[];
+  camera_scores: { profile_id?: string; profile_name: string; camera_model: string; score: number; verdict: string; notes: string }[];
   recommendation: string;
   ambiguities: { term: string; quote: string; clarification: string }[];
   clarification_questions: string[];
@@ -53,7 +69,8 @@ export interface Analysis {
 
 export function specApi(rpc: RpcClient) {
   return {
-    readFile: (path: string) => rpc.call<{ path: string; text: string; pdf: boolean; chars: number }>("spec.read_file", { path }),
+    readFile: (path: string) =>
+      rpc.call<{ path: string; text: string; pdf: boolean; chars: number; sheets?: { title: string; rows: number }[] }>("spec.read_file", { path }),
     engines: () => rpc.call<{ ollama: boolean; ollama_models: string[]; gemini_key_in_env: boolean; gemini_models: string[] }>("spec.engines"),
     analyze: (p: { text: string; engine: "rule" | "ollama" | "gemini"; model?: string; api_key?: string; pdf_path?: string }, opts?: CallOptions) =>
       rpc.call<Analysis>("spec.analyze", p, { timeoutMs: 0, ...opts }),

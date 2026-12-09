@@ -50,6 +50,8 @@ cctv_dual_view_simulator.py          giriş noktası
   requirement_library.py             firma ister şablonları (JSON, kullanıcı dizini)
   training_log.py                    şartname analiz + override logu → instruction JSONL
   spec_pdf.py                        PDF şartname → metin (pypdf, opsiyonel)
+  spec_xlsx.py                       Excel şartname → metin (## sayfa başlıkları)
+  spec_profiles.py                   şartnameyi kamera profillerine böl (sayfa / ITEM / bölüm başlığı)
   exporters.py                       CSV / XLSX / PDF / PNG
   cctv_iq.py                         eğik kenar MTF, k oranı, başsız (numpy)
   atmosphere.py                      sis/yağmur zayıflaması (Koschmieder + bant faktörü)
@@ -441,6 +443,34 @@ yüksek çözünürlüklü" artık işaretlenir. Sonuçta `ambiguities` /
 `%APPDATA%\<uygulama>\spec-templates\<slug>.json`.
 
 `pypdf` opsiyonel (requirements.txt); yoksa PDF yalnız Gemini'ye gider.
+
+**Çok kameralı şartname (Excel / bölüm başlıkları).** Gerçek bir ihale tek
+kamerayı değil birkaç farklı kamerayı anlatır (kalem başına bir sayfa). `spec.read_file`
+`.xlsx`'i (openpyxl, `spec_xlsx.py`) okur: her sayfa `## <sayfa adı>` başlığı, her
+satır dolu hücrelerin " | " ile birleşimi; `sheets` da döner. `split_spec_profiles`
+(`spec_profiles.py`) önce **başlığa göre** böler: `## ` sayfa başlıkları, "ITEM nn /
+Kalem / Lot / Tip" satırları, kamera tipi anan numaralı bölümler, tip başlıkları.
+≥2 kamera başlığı yoksa eski sabit / hareketli anahtar-kelime ayrımına düşer (orada
+işaretsiz satırlar en son işaretli satırın profiline gider, ilk işaretliden önceki
+satırlar ortaktır; iki profile birden **kopyalanmaz**). Özet / karşılaştırma sayfası
+hiçbir profile girmez (yalnız adet okunur: profil metnindeki "Toplam Miktar: N" ya da
+özet tablosunun "Toplam" sütunu); Genel / Bağlayıcı bölüm her kamera profiline ortak
+metin olarak eklenir. Profil: `id, name, text, own_text, common_text, expected_type`
+(thermal / ptz / fisheye / dome / bullet / fixed / moving — termal bullet'e baskın,
+`moving`/`fixed` eski değerler geriye uyumlu), `quantity`. **Sızıntı yok:** her profil
+yalnız kendi metninden ister çıkarır (bütün şartnameye geri düşme kaldırıldı); ister
+çıkaramayan profil bunu `note`'ta yazar ve puanlanmaz. Termal profilde lux / IR / WDR
+yok, LWIR bandı + termal çözünürlük + "N m'de insan sınıflandırma" (Johnson: sınıflandırma
+= tanıma 6,67 px/m, `viewshed_3d.zone_ppm`) var; "0 lux" hiçbir profilde ister olmaz;
+çelişen lux değerlerinde en sıkısı alınır ve istere yazılır. Başlıkla tiplenmiş profilin
+adayları tipine göre süzülür (termal → termal modeller, ptz → görünür PTZ, diğerleri →
+görünür sabit); süzgeç boş bırakırsa uyarı yazılır, tüm modellere genişletilmez.
+Sonuç `profiles[]`: `expected_type, quantity, requirement_count, candidate_count,
+best_model, best_score, note`. LLM yolları: şartname 32k karakteri aşıyor ve ≥2 profile
+bölünüyorsa profil başına bir istek (kendi metni + ortak metin, her biri ≤32k;
+`llm_chunks` / `run_llm_chunked` / `gemini_requests`), cevaplar `merge_llm_results` ile
+birleşir (id'ler `P2-R1` gibi öneklenir); herhangi bir istek düşerse sonuç kurallı yola
+döner (eksik profil sessizce kalmaz). **Form faktörü** denetlenir: dome / bullet / fisheye profilinde `camera_type` satırı modelin `camera_type` + ad + özetinden (`model_form_factor`) okunur; açık uyumsuzluk (bullet isteyene dome vb.) `Uyumsuz` (engelleyici), yazılı değilse `Bulunamadı`. Fisheye adayları sıkıdır (tip / ad fisheye·360·panoramik ya da `horizontal_fov_deg` ≥ 180); yoksa "Kütüphanede fisheye / 360° model yok", puanlanmaz. **Çelişen değerler:** bir profil aynı büyüklük için birden çok değer söylüyorsa (lux, IR m, WDR dB, fps, çözünürlük, lens) en sıkısı ister olur ve `ambiguities` / `clarification_questions`'a "<profil>: <büyüklük> için A ve B <birim> — hangisi bağlayıcı?" eklenir. Testler: `tests/test_spec_profiles.py`.
 
 **Yerel model.** `build_compliance_prompt` few-shot örnek + `dori`
 kategori/`required_ppm`/`spec_quote` talimatı içerir; `compact_spec` 32k.
