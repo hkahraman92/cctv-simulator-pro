@@ -100,9 +100,47 @@ def pdf_hex_string(text: str) -> bytes:
     return b"<FEFF" + hex_body.encode("ascii") + b">"
 
 
+_TRANSLIT = str.maketrans({"ı": "i", "İ": "I", "ş": "s", "Ş": "S", "ğ": "g", "Ğ": "G"})
+_PDF_LINE_CHARS = 95     # Helvetica 11 pt on portrait A4 (~495 pt usable)
+_PDF_LINES_PER_PAGE = 46
+
+
+def pdf_text_string(text: str) -> bytes:
+    """Literal PDF string in WinAnsi (cp1252), as the Helvetica font expects.
+    Characters cp1252 lacks are transliterated (Turkish) or become '?'."""
+    out = bytearray()
+    for ch in str(text).translate(_TRANSLIT):
+        try:
+            b = ch.encode("cp1252")
+        except UnicodeEncodeError:
+            b = b"?"
+        if b in (b"\\", b"(", b")"):
+            out += b"\\" + b
+        elif b in (b"\r", b"\n", b"\t"):
+            out += b" "
+        else:
+            out += b
+    return b"(" + bytes(out) + b")"
+
+
+def _wrap_pdf_lines(lines: List[str], width: int = _PDF_LINE_CHARS) -> List[str]:
+    import textwrap
+    out: List[str] = []
+    for line in lines:
+        line = str(line).replace("\t", " ")
+        if not line.strip():
+            out.append("")
+            continue
+        indent = " " * min(len(line) - len(line.lstrip()), 12)
+        out.extend(textwrap.wrap(line, width=width, subsequent_indent=indent,
+                                 break_long_words=True, break_on_hyphens=False) or [""])
+    return out
+
+
 def write_simple_pdf(path: str, title: str, lines: List[str]):
-    all_lines = [str(line) for line in lines]
-    pages = [all_lines[i : i + 46] for i in range(0, len(all_lines), 46)] or [[]]
+    all_lines = _wrap_pdf_lines([str(line) for line in lines])
+    pages = [all_lines[i : i + _PDF_LINES_PER_PAGE]
+             for i in range(0, len(all_lines), _PDF_LINES_PER_PAGE)] or [[]]
 
     objects = {
         1: b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -114,11 +152,11 @@ def write_simple_pdf(path: str, title: str, lines: List[str]):
         content_id = page_id + 1
         kids.append(f"{page_id} 0 R")
         content_parts = [b"BT", b"/F1 11 Tf", b"50 800 Td", b"14 TL"]
-        content_parts.append(pdf_hex_string(title) + b" Tj")
+        content_parts.append(pdf_text_string(title) + b" Tj")
         content_parts.append(b"T*")
         content_parts.append(b"T*")
         for line in page_lines:
-            content_parts.append(pdf_hex_string(line) + b" Tj")
+            content_parts.append(pdf_text_string(line) + b" Tj")
             content_parts.append(b"T*")
         content_parts.append(b"ET")
         stream = b"\n".join(content_parts)

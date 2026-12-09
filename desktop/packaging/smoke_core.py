@@ -65,6 +65,14 @@ def main(cmd: list) -> int:
         ("analysis.full", {"terrain_id": "t1", "camera": CAM, "out_dir": out_dir, "stem": "tam",
                            "steps": {"sensitivity": {"n_runs": 4}}}),
         ("analysis.full_partial", {"terrain_id": "t1"}),
+        # compliance statement: must come out of ReportLab (Turkish font), not the plain fallback
+        ("spec.statement", {"result": {
+            "profiles": [{"id": "P1", "name": "Dış ortam sabit kamera", "quantity": 4}],
+            "requirements": [{"id": "R1", "profile_id": "P1", "category": "ir",
+                              "requirement": "IR aydınlatma mesafesi en az 30 m"}],
+            "matrix": [], "camera_scores": [], "recommendation": "",
+            "clarification_questions": ["Işık değeri hangisi?"]},
+            "pdf_path": str(Path(out_dir) / "duman-beyan.pdf")}),
     ]
     if has_cog:
         calls.append(("terrain.geotiff", {"path": str(cog)}))
@@ -101,10 +109,14 @@ def main(cmd: list) -> int:
             bad += 1
             print("FAIL terrain.geotiff: COG not read as a measured DEM")
     for f in ("duman.pdf", "duman.xlsx", "duman.csv", "duman-gorusalani.pdf", "duman.dxf", "duman.zip",
-              "duman-kabul.pdf", "analiz-ozeti.md", "tam-teklif.zip"):
+              "duman-kabul.pdf", "analiz-ozeti.md", "tam-teklif.zip", "duman-beyan.pdf"):
         if not (Path(out_dir) / f).is_file():
             bad += 1
             print(f"FAIL file {f}")
+    stmt = Path(out_dir) / "duman-beyan.pdf"
+    if stmt.is_file() and b"ReportLab" not in stmt.read_bytes():
+        bad += 1
+        print("FAIL file duman-beyan.pdf: written by the plain fallback, not ReportLab")
     if bad:
         print(stderr[-3000:])
     return 1 if bad else 0
